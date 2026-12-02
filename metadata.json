@@ -1,0 +1,6 @@
+{
+  "name": "TurboGram Studio",
+  "description": "Configurador visual, generador de despliegue Docker/Kurigram MTProto y simulador de flujo para MoneyPrinterTurbo con bloqueo estricto de 1 proceso.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
