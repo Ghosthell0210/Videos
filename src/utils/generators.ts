@@ -893,10 +893,12 @@ def clean_local_tmp(_tmp_dir: Path | None) -> None:
     return None
 `;
 
-  return `import os
+  return `import importlib.util
+import os
 import secrets
 import shutil
 import signal
+import site
 import subprocess
 import sys
 import time
@@ -920,9 +922,30 @@ def check_python_version() -> None:
         )
 
 
+def configure_local_site_packages() -> None:
+    py_tag = f"{sys.version_info.major}.{sys.version_info.minor}"
+    local_prefix = ROOT_DIR / ".local"
+    local_site = local_prefix / "lib" / f"python{py_tag}" / "site-packages"
+    local_bin = local_prefix / "bin"
+
+    local_site.mkdir(parents=True, exist_ok=True)
+    site.addsitedir(str(local_site))
+
+    existing_pp = os.environ.get("PYTHONPATH", "")
+    pp_parts = [p for p in existing_pp.split(os.pathsep) if p]
+    if str(local_site) not in pp_parts:
+        os.environ["PYTHONPATH"] = os.pathsep.join([str(local_site), *pp_parts])
+
+    existing_path = os.environ.get("PATH", "")
+    path_parts = [p for p in existing_path.split(os.pathsep) if p]
+    if local_bin.exists() and str(local_bin) not in path_parts:
+        os.environ["PATH"] = os.pathsep.join([str(local_bin), *path_parts])
+
+
 def ensure_environment() -> None:
     check_python_version()
     local_tmp = configure_local_tmp()
+    configure_local_site_packages()
     ensure_interactive_credentials()
 
     if not shutil.which("ffmpeg"):
@@ -940,19 +963,29 @@ def ensure_environment() -> None:
     (MPT_DIR / "config.toml").write_text(cfg_raw, encoding="utf-8")
     (ROOT_DIR / "bot_session").mkdir(parents=True, exist_ok=True)
 
+    py_tag = f"{sys.version_info.major}.{sys.version_info.minor}"
+    local_prefix = ROOT_DIR / ".local"
     marker = ROOT_DIR / ".deps_installed"
-    if not marker.exists():
-        print("Instalando dependencias de bot y MoneyPrinterTurbo (usando directorio temporal local)...")
-        run_step([sys.executable, "-m", "pip", "install", "--no-cache-dir", "-r", str(ROOT_DIR / "requirements.txt")])
-        run_step([sys.executable, "-m", "pip", "install", "--no-cache-dir", "-r", str(MPT_DIR / "requirements.txt")])
+    required_modules = ("pyrogram", "httpx", "dotenv", "uvicorn", "fastapi", "loguru")
+    marker_matches = marker.exists() and marker.read_text(encoding="utf-8").strip() == py_tag
+    modules_ready = all(importlib.util.find_spec(mod) is not None for mod in required_modules)
+
+    if not (marker_matches and modules_ready):
+        print(f"Instalando dependencias para Python {py_tag} en ./.local (usando directorio temporal local)...")
+        run_step([sys.executable, "-m", "pip", "install", "--no-cache-dir", "--prefix", str(local_prefix), "-r", str(ROOT_DIR / "requirements.txt")])
+        run_step([sys.executable, "-m", "pip", "install", "--no-cache-dir", "--prefix", str(local_prefix), "-r", str(MPT_DIR / "requirements.txt")])
+        configure_local_site_packages()
         clean_local_tmp(local_tmp)
-        marker.write_text("ok\\n", encoding="utf-8")
+        marker.write_text(f"{py_tag}\\n", encoding="utf-8")
 
 
-def wait_for_api(timeout_seconds: int = 90) -> None:
+def wait_for_api(api_proc: subprocess.Popen, timeout_seconds: int = 90) -> None:
     url = f"http://127.0.0.1:{API_PORT}/docs"
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
+        if api_proc.poll() is not None:
+            print(f"ERROR: MoneyPrinterTurbo API terminó inesperadamente (código {api_proc.returncode}).")
+            sys.exit(api_proc.returncode or 1)
         try:
             with urllib.request.urlopen(url, timeout=2):
                 return
@@ -985,7 +1018,7 @@ def main() -> None:
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
 
-    wait_for_api()
+    wait_for_api(api_proc)
     print("Iniciando TurboGram Bot (Kurigram MTProto)...")
     try:
         bot_proc = subprocess.Popen(
